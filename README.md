@@ -168,6 +168,8 @@ go run ./cmd/server
 | `CAPTCHA_TIMEOUT` | `5s` | No | Per-attempt CAPTCHA verification timeout |
 | `CAPTCHA_SIGNUP_REQUIRED` | `false` | No | Require `captcha_token` on signup |
 | `CAPTCHA_LOGIN_REQUIRED` | `false` | No | Require `captcha_token` on password login |
+| `SIGNUP_RATE_LIMIT_PER_IP` | `5` | No | Signups allowed per client IP per hour; raise for events behind one shared NAT. Invalid or non-positive values fall back to the default |
+| `LOGIN_RATE_LIMIT_PER_IP` | `10` | No | Password logins allowed per client IP per 15 minutes. Invalid or non-positive values fall back to the default |
 | `RISK_PROVIDER_URL` | -- | No | Optional HTTP risk-signal provider called during login and protected actions |
 | `RISK_PROVIDER_API_KEY` | -- | No | Bearer token sent to the risk provider |
 | `RISK_PROVIDER_TIMEOUT` | `5s` | No | Per-request risk-provider timeout |

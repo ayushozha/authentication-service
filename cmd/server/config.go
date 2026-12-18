@@ -1,10 +1,13 @@
 package main
 
 import (
+	"log"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Ayush10/authentication-service/internal/application"
 )
 
 type Config struct {
@@ -106,6 +109,9 @@ type Config struct {
 	RiskProviderURL     string
 	RiskProviderAPIKey  string
 	RiskProviderTimeout time.Duration
+
+	SignupRateLimitPerIP int64
+	LoginRateLimitPerIP  int64
 }
 
 func loadConfig() Config {
@@ -267,12 +273,29 @@ func loadConfig() Config {
 		RiskProviderURL:     envStr("RISK_PROVIDER_URL", ""),
 		RiskProviderAPIKey:  envStr("RISK_PROVIDER_API_KEY", ""),
 		RiskProviderTimeout: riskProviderTimeout,
+
+		SignupRateLimitPerIP: envPositiveInt("SIGNUP_RATE_LIMIT_PER_IP", application.DefaultSignupRateLimitPerIP),
+		LoginRateLimitPerIP:  envPositiveInt("LOGIN_RATE_LIMIT_PER_IP", application.DefaultLoginRateLimitPerIP),
 	}
 }
 
 func envStr(key, fallback string) string {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+// envPositiveInt returns fallback (and logs) when the value is set but not a positive integer.
+func envPositiveInt(key string, fallback int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		log.Printf("WARNING: invalid %s=%q, using default %d", key, raw, fallback)
 		return fallback
 	}
 	return value

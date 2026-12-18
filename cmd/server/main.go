@@ -159,6 +159,7 @@ func main() {
 	oauthConfigSvc := application.NewClientOAuthConfigService(clientRepo, oauthConfigRepo, emailCrypto)
 	adminSvc := application.NewAdminService(adminRepo, auditRepo, rl, cfg.AdminTokenSecret, cfg.AdminAccessTTL)
 	authSvc := application.NewAuthService(userRepo, sessionRepo, rdb, auditEvents, rl)
+	authSvc.SetIPRateLimits(cfg.SignupRateLimitPerIP, cfg.LoginRateLimitPerIP)
 	verifySvc := application.NewEmailVerifyService(userRepo, tokenRepo, mailer, emailURLBuilder)
 	resetSvc := application.NewPasswordResetService(userRepo, tokenRepo, sessionRepo, mailer, emailURLBuilder, rl)
 	magicSvc := application.NewMagicLinkService(clientRepo, userRepo, sessionRepo, rdb, mailer, emailURLBuilder, auditEvents, rl)
