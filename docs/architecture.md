@@ -833,8 +833,8 @@ The service uses Redis-based sliding window rate limiting:
 
 | Action | Limit | Window |
 |---|---|---|
-| Signup | 5 requests | 1 hour (per IP) |
-| Login | 10 requests | 15 minutes (per IP) |
+| Signup | 5 requests (`SIGNUP_RATE_LIMIT_PER_IP`) | 1 hour (per IP) |
+| Login | 10 requests (`LOGIN_RATE_LIMIT_PER_IP`) | 15 minutes (per IP) |
 | Account lockout | After repeated failures | Per-email, scoped by client_id |
 
 **Account lockout:** Failed login attempts are tracked per `client_id:email`. After exceeding the threshold, the account is temporarily locked and an `account_locked` audit event is logged.

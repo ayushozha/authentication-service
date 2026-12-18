@@ -132,6 +132,10 @@ CAPTCHA_TIMEOUT=5s
 CAPTCHA_SIGNUP_REQUIRED=false
 CAPTCHA_LOGIN_REQUIRED=false
 
+# Optional per-IP rate limits (defaults: 5 signups/hour, 10 logins/15 minutes)
+# SIGNUP_RATE_LIMIT_PER_IP=5
+# LOGIN_RATE_LIMIT_PER_IP=10
+
 # Email
 RESEND_API_KEY=<your-resend-api-key>
 EMAIL_FROM=Auth Service <noreply@ayushojha.com>

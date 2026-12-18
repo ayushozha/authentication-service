@@ -23,14 +23,22 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// Default per-IP limits; deployments behind a shared NAT can raise them via SetIPRateLimits.
+const (
+	DefaultSignupRateLimitPerIP int64 = 5
+	DefaultLoginRateLimitPerIP  int64 = 10
+)
+
 type AuthService struct {
-	users    UserRepository
-	sessions SessionRepository
-	cache    CacheClient
-	audit    AuditRepository
-	rl       RateLimiter
-	adaptive *AdaptiveSecurityService
-	sso      EnterpriseSSORepository
+	users         UserRepository
+	sessions      SessionRepository
+	cache         CacheClient
+	audit         AuditRepository
+	rl            RateLimiter
+	adaptive      *AdaptiveSecurityService
+	sso           EnterpriseSSORepository
+	signupLimitIP int64
+	loginLimitIP  int64
 }
 
 type RefreshTokenReuseRepository interface {
@@ -38,7 +46,21 @@ type RefreshTokenReuseRepository interface {
 }
 
 func NewAuthService(users UserRepository, sessions SessionRepository, cache CacheClient, audit AuditRepository, rl RateLimiter) *AuthService {
-	return &AuthService{users: users, sessions: sessions, cache: cache, audit: audit, rl: rl}
+	return &AuthService{
+		users: users, sessions: sessions, cache: cache, audit: audit, rl: rl,
+		signupLimitIP: DefaultSignupRateLimitPerIP,
+		loginLimitIP:  DefaultLoginRateLimitPerIP,
+	}
+}
+
+// SetIPRateLimits overrides the per-IP signup and login limits; non-positive values keep the current limit.
+func (s *AuthService) SetIPRateLimits(signup, login int64) {
+	if signup > 0 {
+		s.signupLimitIP = signup
+	}
+	if login > 0 {
+		s.loginLimitIP = login
+	}
 }
 
 func (s *AuthService) SetAdaptiveSecurity(adaptive *AdaptiveSecurityService) {
@@ -418,7 +440,7 @@ func (s *AuthService) Signup(ctx context.Context, client *domain.Client, req Sig
 		return nil, "", fmt.Errorf("%s", msg)
 	}
 
-	if allowed, _, _ := s.rl.Allow(ctx, "rate:signup:"+ip, 5, 1*time.Hour); !allowed {
+	if allowed, _, _ := s.rl.Allow(ctx, "rate:signup:"+ip, s.signupLimitIP, 1*time.Hour); !allowed {
 		return nil, "", domain.ErrRateLimit
 	}
 	if err := verifyBotToken(ctx, botProtection.SignupRequired, req.CaptchaToken, ip); err != nil {
@@ -480,7 +502,7 @@ func (s *AuthService) Login(ctx context.Context, client *domain.Client, req Logi
 		return nil, "", domain.ErrAccountLocked
 	}
 
-	if allowed, _, _ := s.rl.Allow(ctx, "rate:login:"+ip, 10, 15*time.Minute); !allowed {
+	if allowed, _, _ := s.rl.Allow(ctx, "rate:login:"+ip, s.loginLimitIP, 15*time.Minute); !allowed {
 		return nil, "", domain.ErrRateLimit
 	}
 	if emailErr != nil {
