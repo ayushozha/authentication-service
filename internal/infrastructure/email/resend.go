@@ -24,6 +24,7 @@ type resendTransport struct {
 	apiKey  string
 	from    string
 	replyTo string
+	logoURL string
 }
 
 func newResendTransport(apiKey, from, replyTo string) *resendTransport {
@@ -78,6 +79,7 @@ func (e *resendTransport) Send(to, subject, htmlBody string) error {
 func (e *resendTransport) SendVerifyEmail(to, displayName, verifyURL string) error {
 	var buf bytes.Buffer
 	if err := emailTemplates.ExecuteTemplate(&buf, "verify_email.html", map[string]string{
+		"LogoURL":     e.logoURL,
 		"DisplayName": displayName,
 		"VerifyURL":   verifyURL,
 	}); err != nil {
@@ -89,6 +91,7 @@ func (e *resendTransport) SendVerifyEmail(to, displayName, verifyURL string) err
 func (e *resendTransport) SendPasswordReset(to, displayName, resetURL string) error {
 	var buf bytes.Buffer
 	if err := emailTemplates.ExecuteTemplate(&buf, "password_reset.html", map[string]string{
+		"LogoURL":     e.logoURL,
 		"DisplayName": displayName,
 		"ResetURL":    resetURL,
 	}); err != nil {
@@ -100,6 +103,7 @@ func (e *resendTransport) SendPasswordReset(to, displayName, resetURL string) er
 func (e *resendTransport) SendMagicLink(to, magicURL string) error {
 	var buf bytes.Buffer
 	if err := emailTemplates.ExecuteTemplate(&buf, "magic_link.html", map[string]string{
+		"LogoURL":  e.logoURL,
 		"MagicURL": magicURL,
 	}); err != nil {
 		return fmt.Errorf("render magic link template: %w", err)

@@ -89,6 +89,9 @@ func (m *RouterMailer) transportFor(ctx context.Context, clientID string) *resen
 					from = cfg.FromName + " <" + cfg.FromAddress + ">"
 				}
 				if t := newResendTransport(apiKey, from, cfg.ReplyTo); t != nil {
+					if cfg.FromAddress == "no-reply@updates.anchrix.com" {
+						t.logoURL = "https://anchrix.com/brand/apple-touch-icon.png"
+					}
 					return t
 				}
 			}
