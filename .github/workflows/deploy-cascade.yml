@@ -23,38 +23,32 @@ jobs:
     outputs:
       healthy: ${{ steps.verify-health.outputs.healthy }}
     steps:
-      - name: Capture current state for rollback
+      - name: Capture configured revision
         id: capture-state
         run: |
           # Get the current commit SHA from Coolify
-          response=$(curl -sf \
+          response=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_BASE_URL/api/v1/applications/y0sgo0c88wsw4c408ogog0co")
 
-          configured_sha=$(echo "$response" | jq -r '.git_commit_sha // "HEAD"')
-
-          # If SHA is HEAD, we need the actual commit from the running container
-          # Use the push event's before SHA as the known-good rollback point
-          if [ "$configured_sha" = "HEAD" ] || [ -z "$configured_sha" ]; then
-            old_sha="${{ github.event.before }}"
+          # The push event cannot identify the version running on Coolify.
+          pinned_sha=$(jq -r '.git_commit_sha // empty' <<< "$response")
+          if [[ "$pinned_sha" =~ ^[0-9a-fA-F]{40}$ && ! "$pinned_sha" =~ ^0+$ ]]; then
+            echo "pinned_sha=$pinned_sha" >> "$GITHUB_OUTPUT"
           else
-            old_sha="$configured_sha"
+            echo "::warning::No concrete Coolify pin. Automatic recovery disabled for this deployment."
           fi
-
-          echo "old_sha=$old_sha" >> "$GITHUB_OUTPUT"
-          echo "Rollback commit: $old_sha"
 
       - name: Deploy auth-service
         id: trigger-deploy
         run: |
-          response=$(curl -sf -X POST \
+          response=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' -X POST \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_BASE_URL/api/v1/applications/y0sgo0c88wsw4c408ogog0co/restart")
 
           deployment_uuid=$(echo "$response" | jq -r '.deployment_uuid')
-          if [ -z "$deployment_uuid" ] || [ "$deployment_uuid" = "null" ]; then
+          if [[ ! "$deployment_uuid" =~ ^[a-zA-Z0-9_-]+$ || "$deployment_uuid" == "null" ]]; then
             echo "::error::Failed to trigger deployment"
-            echo "$response"
             exit 1
           fi
 
@@ -122,58 +116,56 @@ jobs:
           echo "::error::Health check failed after $((HEALTH_RETRIES * HEALTH_RETRY_DELAY))s"
           exit 1
 
-      - name: Rollback on failure
-        if: failure()
+      - name: Retry pinned service after failure
+        if: >-
+          failure() && steps.capture-state.outcome == 'success' && steps.capture-state.outputs.pinned_sha != '' &&
+          steps.trigger-deploy.outcome == 'success' && steps.trigger-deploy.outputs.deployment_uuid != ''
         run: |
-          old_sha="${{ steps.capture-state.outputs.old_sha }}"
-          echo "::warning::Rolling back auth-service to $old_sha"
-
-          # Pin to old commit
-          curl -sf -X PATCH \
+          pinned_sha="${{ steps.capture-state.outputs.pinned_sha }}"
+          current=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
-            -H "Content-Type: application/json" \
-            "$COOLIFY_BASE_URL/api/v1/applications/y0sgo0c88wsw4c408ogog0co" \
-            -d "{\"git_commit_sha\": \"$old_sha\"}"
+            "$COOLIFY_BASE_URL/api/v1/applications/y0sgo0c88wsw4c408ogog0co")
+          if [ "$(jq -r '.git_commit_sha // empty' <<< "$current")" != "$pinned_sha" ]; then
+            echo "::error::Coolify pin changed. Refusing to restart."
+            exit 1
+          fi
 
-          # Redeploy at old commit
-          response=$(curl -sf -X POST \
+          response=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' -X POST \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_BASE_URL/api/v1/applications/y0sgo0c88wsw4c408ogog0co/restart")
 
-          rollback_uuid=$(echo "$response" | jq -r '.deployment_uuid')
-          echo "Rollback deployment: $rollback_uuid"
+          retry_uuid=$(echo "$response" | jq -r '.deployment_uuid')
+          if [[ ! "$retry_uuid" =~ ^[a-zA-Z0-9_-]+$ || "$retry_uuid" == "null" ]]; then
+            echo "::error::Missing or invalid restart ID"
+            exit 1
+          fi
+          echo "Recovery restart: $retry_uuid"
 
-          # Wait for rollback
+          # Wait for the recovery restart
           attempt=0
           while [ $attempt -lt $POLL_MAX_ATTEMPTS ]; do
             attempt=$((attempt + 1))
             status=$(curl -sf \
               -H "Authorization: Bearer $COOLIFY_TOKEN" \
-              "$COOLIFY_BASE_URL/api/v1/deployments/$rollback_uuid" 2>/dev/null \
+              "$COOLIFY_BASE_URL/api/v1/deployments/$retry_uuid" 2>/dev/null \
               | jq -r '.status // "unknown"') || status="error"
 
             case "$status" in
               finished)
-                echo "Rollback succeeded."
-                break
+                echo "::warning::Restart finished. Verify the running revision and service health manually."
+                exit 1
                 ;;
               failed|cancelled-by-user)
-                echo "::error::Rollback also failed — manual intervention required"
-                break
+                echo "::error::Restart failed — manual intervention required"
+                exit 1
                 ;;
             esac
 
             sleep $POLL_INTERVAL
           done
 
-          # Reset to HEAD for future deployments
-          curl -sf -X PATCH \
-            -H "Authorization: Bearer $COOLIFY_TOKEN" \
-            -H "Content-Type: application/json" \
-            "$COOLIFY_BASE_URL/api/v1/applications/y0sgo0c88wsw4c408ogog0co" \
-            -d '{"git_commit_sha": "HEAD"}'
-
-          echo "Reset git_commit_sha to HEAD"
+          echo "::error::Recovery restart timed out. Verify the service manually."
+          exit 1
 
   deploy-dependents:
     name: Deploy ${{ matrix.service.name }}
@@ -199,28 +191,31 @@ jobs:
           #   health_value: "ok"
 
     steps:
-      - name: Capture current state for rollback
+      - name: Capture configured revision
         id: capture-state
         run: |
-          response=$(curl -sf \
+          response=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_BASE_URL/api/v1/applications/${{ matrix.service.uuid }}")
 
-          configured_sha=$(echo "$response" | jq -r '.git_commit_sha // "HEAD"')
-          echo "old_sha=$configured_sha" >> "$GITHUB_OUTPUT"
-          echo "Current ${{ matrix.service.name }} SHA: $configured_sha"
+          # The push event cannot identify the version running on Coolify.
+          pinned_sha=$(jq -r '.git_commit_sha // empty' <<< "$response")
+          if [[ "$pinned_sha" =~ ^[0-9a-fA-F]{40}$ && ! "$pinned_sha" =~ ^0+$ ]]; then
+            echo "pinned_sha=$pinned_sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No concrete Coolify pin. Automatic recovery disabled for this deployment."
+          fi
 
       - name: Deploy ${{ matrix.service.name }}
         id: trigger-deploy
         run: |
-          response=$(curl -sf -X POST \
+          response=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' -X POST \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_BASE_URL/api/v1/applications/${{ matrix.service.uuid }}/restart")
 
           deployment_uuid=$(echo "$response" | jq -r '.deployment_uuid')
-          if [ -z "$deployment_uuid" ] || [ "$deployment_uuid" = "null" ]; then
+          if [[ ! "$deployment_uuid" =~ ^[a-zA-Z0-9_-]+$ || "$deployment_uuid" == "null" ]]; then
             echo "::error::Failed to trigger ${{ matrix.service.name }} deployment"
-            echo "$response"
             exit 1
           fi
 
@@ -285,55 +280,53 @@ jobs:
           echo "::error::${{ matrix.service.name }} health check failed"
           exit 1
 
-      - name: Rollback on failure
-        if: failure()
+      - name: Retry pinned service after failure
+        if: >-
+          failure() && steps.capture-state.outcome == 'success' && steps.capture-state.outputs.pinned_sha != '' &&
+          steps.trigger-deploy.outcome == 'success' && steps.trigger-deploy.outputs.deployment_uuid != ''
         run: |
-          old_sha="${{ steps.capture-state.outputs.old_sha }}"
-          echo "::warning::Rolling back ${{ matrix.service.name }} to $old_sha"
-
-          # Pin to old commit
-          curl -sf -X PATCH \
+          pinned_sha="${{ steps.capture-state.outputs.pinned_sha }}"
+          current=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
-            -H "Content-Type: application/json" \
-            "$COOLIFY_BASE_URL/api/v1/applications/${{ matrix.service.uuid }}" \
-            -d "{\"git_commit_sha\": \"$old_sha\"}"
+            "$COOLIFY_BASE_URL/api/v1/applications/${{ matrix.service.uuid }}")
+          if [ "$(jq -r '.git_commit_sha // empty' <<< "$current")" != "$pinned_sha" ]; then
+            echo "::error::Coolify pin changed. Refusing to restart."
+            exit 1
+          fi
 
-          # Redeploy at old commit
-          response=$(curl -sf -X POST \
+          response=$(curl -sf -w '%{stderr}Coolify HTTP %{response_code}\n' -X POST \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_BASE_URL/api/v1/applications/${{ matrix.service.uuid }}/restart")
 
-          rollback_uuid=$(echo "$response" | jq -r '.deployment_uuid')
-          echo "Rollback deployment: $rollback_uuid"
+          retry_uuid=$(echo "$response" | jq -r '.deployment_uuid')
+          if [[ ! "$retry_uuid" =~ ^[a-zA-Z0-9_-]+$ || "$retry_uuid" == "null" ]]; then
+            echo "::error::Missing or invalid restart ID"
+            exit 1
+          fi
+          echo "Recovery restart: $retry_uuid"
 
-          # Wait for rollback
+          # Wait for the recovery restart
           attempt=0
           while [ $attempt -lt $POLL_MAX_ATTEMPTS ]; do
             attempt=$((attempt + 1))
             status=$(curl -sf \
               -H "Authorization: Bearer $COOLIFY_TOKEN" \
-              "$COOLIFY_BASE_URL/api/v1/deployments/$rollback_uuid" 2>/dev/null \
+              "$COOLIFY_BASE_URL/api/v1/deployments/$retry_uuid" 2>/dev/null \
               | jq -r '.status // "unknown"') || status="error"
 
             case "$status" in
               finished)
-                echo "Rollback succeeded."
-                break
+                echo "::warning::Restart finished. Verify the running revision and service health manually."
+                exit 1
                 ;;
               failed|cancelled-by-user)
-                echo "::error::${{ matrix.service.name }} rollback failed — manual intervention required"
-                break
+                echo "::error::${{ matrix.service.name }} restart failed — manual intervention required"
+                exit 1
                 ;;
             esac
 
             sleep $POLL_INTERVAL
           done
 
-          # Reset to HEAD
-          curl -sf -X PATCH \
-            -H "Authorization: Bearer $COOLIFY_TOKEN" \
-            -H "Content-Type: application/json" \
-            "$COOLIFY_BASE_URL/api/v1/applications/${{ matrix.service.uuid }}" \
-            -d '{"git_commit_sha": "HEAD"}'
-
-          echo "Reset git_commit_sha to HEAD"
+          echo "::error::Recovery restart timed out. Verify the service manually."
+          exit 1
