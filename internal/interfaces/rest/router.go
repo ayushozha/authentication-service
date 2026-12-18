@@ -49,7 +49,7 @@ func NewRouter(
 	authMux := http.NewServeMux()
 
 	// Register routes that require API key (and optional bearer user auth).
-	authHandler := NewAuthHandler(authSvc, cfg)
+	authHandler := NewAuthHandler(authSvc, clientSvc, cfg)
 	authHandler.RegisterRoutes(authMux, authMw)
 	uiConfigHandler := NewUIConfigHandler(cfg)
 	uiConfigHandler.RegisterRoutes(authMux)

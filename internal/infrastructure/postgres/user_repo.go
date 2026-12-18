@@ -33,7 +33,7 @@ func (r *UserRepo) Create(ctx context.Context, clientID, email, passwordHash, di
 		UpdatedAt:     time.Now(),
 	}
 
-	_, err := r.db.ExecContext(ctx, `
+	_, err := signupExecutor(ctx, r.db).ExecContext(ctx, `
 		INSERT INTO users (id, client_id, email, email_verified, password_hash, display_name, avatar_url, timezone, locale, role, status, totp_enabled, totp_secret, last_login_at, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		u.ID, u.ClientID, u.Email, u.EmailVerified, u.PasswordHash,

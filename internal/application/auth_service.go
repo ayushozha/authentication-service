@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/mail"
@@ -30,15 +31,16 @@ const (
 )
 
 type AuthService struct {
-	users         UserRepository
-	sessions      SessionRepository
-	cache         CacheClient
-	audit         AuditRepository
-	rl            RateLimiter
-	adaptive      *AdaptiveSecurityService
-	sso           EnterpriseSSORepository
-	signupLimitIP int64
-	loginLimitIP  int64
+	SignupLimitClientSlug string
+	users                 UserRepository
+	sessions              SessionRepository
+	cache                 CacheClient
+	audit                 AuditRepository
+	rl                    RateLimiter
+	adaptive              *AdaptiveSecurityService
+	sso                   EnterpriseSSORepository
+	signupLimitIP         int64
+	loginLimitIP          int64
 }
 
 type RefreshTokenReuseRepository interface {
@@ -209,9 +211,10 @@ type PasswordPolicy struct {
 	BlockUserInfo bool
 }
 
-// OnSignup is called after successful signup to send verification email.
-// Set this from outside (e.g., from the email verify service).
-var OnSignup func(clientID, userID, email, displayName string)
+var ErrSignupUnavailable = errors.New("signup temporarily unavailable")
+
+// Prepare the token inside the transaction. Only send mail after commit.
+var OnSignup func(ctx context.Context, clientID, userID, email, displayName string) (func(), error)
 var signingKeys SigningKeyRepository
 var passwordPolicy = DefaultPasswordPolicy()
 var blockedSignupEmailDomains = DefaultBlockedSignupEmailDomains()
@@ -425,7 +428,7 @@ func (s *AuthService) Signup(ctx context.Context, client *domain.Client, req Sig
 		return nil, "", fmt.Errorf("email domain is not allowed")
 	}
 	if connection, enforced, err := enforcedSSOConnectionForEmail(ctx, s.sso, client.ID, email); err != nil {
-		return nil, "", fmt.Errorf("internal error")
+		return nil, "", ErrSignupUnavailable
 	} else if enforced {
 		s.audit.Log(ctx, client.ID, nil, "signup_blocked", ip, ua, map[string]interface{}{"reason": "sso_required", "email": email, "connection_id": connection.ID})
 		return nil, "", domain.ErrSSORequired
@@ -440,7 +443,15 @@ func (s *AuthService) Signup(ctx context.Context, client *domain.Client, req Sig
 		return nil, "", fmt.Errorf("%s", msg)
 	}
 
-	if allowed, _, _ := s.rl.Allow(ctx, "rate:signup:"+ip, s.signupLimitIP, 1*time.Hour); !allowed {
+	key, limit := "rate:signup:"+ip, s.signupLimitIP
+	if s.SignupLimitClientSlug != "" {
+		if client.Slug == s.SignupLimitClientSlug {
+			key = "rate:signup:client:" + client.ID + ":" + ip
+		} else {
+			limit = DefaultSignupRateLimitPerIP
+		}
+	}
+	if allowed, _, _ := s.rl.Allow(ctx, key, limit, 1*time.Hour); !allowed {
 		return nil, "", domain.ErrRateLimit
 	}
 	if err := verifyBotToken(ctx, botProtection.SignupRequired, req.CaptchaToken, ip); err != nil {
@@ -450,7 +461,7 @@ func (s *AuthService) Signup(ctx context.Context, client *domain.Client, req Sig
 
 	existing, err := s.users.GetByEmail(ctx, client.ID, email)
 	if err != nil && err != domain.ErrNotFound {
-		return nil, "", fmt.Errorf("internal error")
+		return nil, "", ErrSignupUnavailable
 	}
 	if existing != nil {
 		return nil, "", domain.ErrDuplicateEmail
@@ -458,34 +469,48 @@ func (s *AuthService) Signup(ctx context.Context, client *domain.Client, req Sig
 
 	hash, err := HashPassword(req.Password, bcryptCost)
 	if err != nil {
-		return nil, "", fmt.Errorf("internal error")
+		return nil, "", ErrSignupUnavailable
 	}
 
-	user, err := s.users.Create(ctx, client.ID, email, hash, displayName)
+	var user *domain.User
+	var accessToken, refreshToken string
+	var send func()
+	save := func(ctx context.Context) error {
+		user, err = s.users.Create(ctx, client.ID, email, hash, displayName)
+		if err != nil {
+			return err
+		}
+		accessToken, err = CreateAccessToken(ctx, client, accessTTL, user)
+		if err != nil {
+			return err
+		}
+		refreshToken, err = s.sessions.Create(ctx, user.ID, client.ID, ip, ua, refreshTTL)
+		if err != nil {
+			return err
+		}
+		if OnSignup != nil {
+			send, err = OnSignup(ctx, client.ID, user.ID, user.Email, user.DisplayName)
+		}
+		return err
+	}
+	if store, ok := s.users.(interface {
+		WithSignupTransaction(context.Context, func(context.Context) error) error
+	}); ok {
+		err = store.WithSignupTransaction(ctx, save)
+	} else {
+		err = save(ctx)
+	}
 	if err != nil {
-		if strings.Contains(err.Error(), "idx_users_client_email") {
+		if errors.Is(err, domain.ErrDuplicateEmail) || strings.Contains(err.Error(), "idx_users_client_email") {
 			return nil, "", domain.ErrDuplicateEmail
 		}
-		return nil, "", fmt.Errorf("could not create account")
+		return nil, "", ErrSignupUnavailable
 	}
-
+	if send != nil {
+		go send()
+	}
 	uid := user.ID
 	s.audit.Log(ctx, client.ID, &uid, "signup", ip, ua, map[string]interface{}{"method": "email"})
-
-	if OnSignup != nil {
-		OnSignup(client.ID, user.ID, user.Email, user.DisplayName)
-	}
-
-	accessToken, err := CreateAccessToken(ctx, client, accessTTL, user)
-	if err != nil {
-		return nil, "", fmt.Errorf("internal error")
-	}
-
-	refreshToken, err := s.sessions.Create(ctx, user.ID, client.ID, ip, ua, refreshTTL)
-	if err != nil {
-		return nil, "", fmt.Errorf("internal error")
-	}
-
 	return &AuthResponse{
 		AccessToken: accessToken,
 		TokenType:   "Bearer",

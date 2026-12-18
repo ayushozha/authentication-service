@@ -25,7 +25,7 @@ func (r *TokenRepo) Create(ctx context.Context, userID, tokenType string, ttl ti
 	tokenHash := hashToken(rawToken)
 
 	// Invalidate old unused tokens of the same type for this user
-	_, err = r.db.ExecContext(ctx, `
+	_, err = signupExecutor(ctx, r.db).ExecContext(ctx, `
 		UPDATE verification_tokens
 		SET used_at = NOW()
 		WHERE user_id = $1 AND token_type = $2 AND used_at IS NULL`,
@@ -38,7 +38,7 @@ func (r *TokenRepo) Create(ctx context.Context, userID, tokenType string, ttl ti
 	id := uuid.NewString()
 	expiresAt := time.Now().Add(ttl)
 
-	_, err = r.db.ExecContext(ctx, `
+	_, err = signupExecutor(ctx, r.db).ExecContext(ctx, `
 		INSERT INTO verification_tokens (id, user_id, token_hash, token_type, expires_at, used_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, NULL, NOW())`,
 		id, userID, tokenHash, tokenType, expiresAt,

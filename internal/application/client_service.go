@@ -113,6 +113,9 @@ func (s *ClientService) ListClients(ctx context.Context) ([]*domain.Client, erro
 func (s *ClientService) GetClientByAPIKey(ctx context.Context, apiKey string) (*domain.Client, error) {
 	hash := hashKey(apiKey)
 	client, err := s.clients.GetByAPIKeyHash(ctx, hash)
+	if err != nil && err != domain.ErrNotFound {
+		return nil, err
+	}
 	if err != nil {
 		return nil, domain.ErrInvalidClient
 	}

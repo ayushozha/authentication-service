@@ -42,7 +42,7 @@ func (r *SessionRepo) Create(ctx context.Context, userID, clientID, ip, ua strin
 	id := uuid.NewString()
 	expiresAt := time.Now().Add(ttl)
 
-	_, err = r.db.ExecContext(ctx, `
+	_, err = signupExecutor(ctx, r.db).ExecContext(ctx, `
 		INSERT INTO sessions (id, user_id, client_id, refresh_token, user_agent, ip_address, expires_at, revoked, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, NOW())`,
 		id, userID, clientID, tokenHash, ua, ip, expiresAt,

@@ -23,20 +23,19 @@ func (s *EmailVerifyService) WireSignupHook() {
 	if s.mailer == nil {
 		return
 	}
-	OnSignup = func(clientID, userID, email, displayName string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	OnSignup = func(ctx context.Context, clientID, userID, email, displayName string) (func(), error) {
 		token, err := s.tokens.Create(ctx, userID, "email_verify", 24*time.Hour)
 		if err != nil {
-			log.Printf("create verify token on signup error: %v", err)
-			return
+			return nil, err
 		}
-		verifyURL := s.urls.VerifyEmailURL(ctx, clientID, token)
-		go func() {
-			if err := s.mailer.SendVerifyEmail(context.Background(), clientID, email, displayName, verifyURL); err != nil {
-				log.Printf("send verify email error: %v", err)
+		return func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			verifyURL := s.urls.VerifyEmailURL(ctx, clientID, token)
+			if err := s.mailer.SendVerifyEmail(ctx, clientID, email, displayName, verifyURL); err != nil {
+				log.Print("send verify email error")
 			}
-		}()
+		}, nil
 	}
 }
 

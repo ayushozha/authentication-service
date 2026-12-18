@@ -29,10 +29,10 @@ type Config struct {
 	JWTRefreshTTL time.Duration
 
 	// Email (Resend) — global fallback when a client has not configured its own transport.
-	ResendAPIKey       string
-	EmailFrom          string
-	EmailReplyTo       string
-	EmailConfigKMSKey  string // base64-encoded 32-byte AES key for encrypting per-client API keys
+	ResendAPIKey      string
+	EmailFrom         string
+	EmailReplyTo      string
+	EmailConfigKMSKey string // base64-encoded 32-byte AES key for encrypting per-client API keys
 
 	// OAuth
 	GoogleClientID     string
@@ -110,8 +110,9 @@ type Config struct {
 	RiskProviderAPIKey  string
 	RiskProviderTimeout time.Duration
 
-	SignupRateLimitPerIP int64
-	LoginRateLimitPerIP  int64
+	SignupLimitClientSlug string
+	SignupRateLimitPerIP  int64
+	LoginRateLimitPerIP   int64
 }
 
 func loadConfig() Config {
@@ -274,8 +275,9 @@ func loadConfig() Config {
 		RiskProviderAPIKey:  envStr("RISK_PROVIDER_API_KEY", ""),
 		RiskProviderTimeout: riskProviderTimeout,
 
-		SignupRateLimitPerIP: envPositiveInt("SIGNUP_RATE_LIMIT_PER_IP", application.DefaultSignupRateLimitPerIP),
-		LoginRateLimitPerIP:  envPositiveInt("LOGIN_RATE_LIMIT_PER_IP", application.DefaultLoginRateLimitPerIP),
+		SignupLimitClientSlug: strings.TrimSpace(os.Getenv("SIGNUP_RATE_LIMIT_CLIENT_SLUG")),
+		SignupRateLimitPerIP:  envPositiveInt("SIGNUP_RATE_LIMIT_PER_IP", application.DefaultSignupRateLimitPerIP),
+		LoginRateLimitPerIP:   envPositiveInt("LOGIN_RATE_LIMIT_PER_IP", application.DefaultLoginRateLimitPerIP),
 	}
 }
 

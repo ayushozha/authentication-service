@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -13,8 +14,11 @@ import (
 )
 
 type AuthHandler struct {
-	authSvc *application.AuthService
-	cfg     *HandlerConfig
+	clients     *application.ClientService
+	authSvc     *application.AuthService
+	cfg         *HandlerConfig
+	signupSlots chan struct{}
+	signupLine  chan struct{}
 }
 
 type HandlerConfig struct {
@@ -29,8 +33,8 @@ type HandlerConfig struct {
 	CookieDomain   string
 }
 
-func NewAuthHandler(authSvc *application.AuthService, cfg *HandlerConfig) *AuthHandler {
-	return &AuthHandler{authSvc: authSvc, cfg: cfg}
+func NewAuthHandler(authSvc *application.AuthService, clients *application.ClientService, cfg *HandlerConfig) *AuthHandler {
+	return &AuthHandler{clients: clients, authSvc: authSvc, cfg: cfg, signupSlots: make(chan struct{}, 3), signupLine: make(chan struct{}, 1200)}
 }
 
 func (h *AuthHandler) RegisterRoutes(mux *http.ServeMux, authMw func(http.HandlerFunc) http.HandlerFunc) {
@@ -44,6 +48,11 @@ func (h *AuthHandler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handle
 	mux.HandleFunc("/api/auth/change-password", CORSHandler(h.cfg.AllowOrigin, authMw(MethodCheck(http.MethodPost, h.changePassword))))
 }
 
+func signupBusy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "5")
+	writeError(w, r, http.StatusServiceUnavailable, "signup_busy", "Please retry shortly.")
+}
+
 func (h *AuthHandler) signup(w http.ResponseWriter, r *http.Request) {
 	client := GetClient(r)
 	if client == nil {
@@ -52,18 +61,55 @@ func (h *AuthHandler) signup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req application.SignupRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request_body", "Invalid request body.")
 		return
 	}
 	transport := tokenTransport(r, req.TokenTransport, req.SessionMode)
+	// Wait only after authentication and decoding. Never persist or log queued credentials.
+	select {
+	case h.signupLine <- struct{}{}:
+		defer func() { <-h.signupLine }()
+	default:
+		signupBusy(w, r)
+		return
+	}
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(5*time.Minute + 15*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		signupBusy(w, r)
+		return
+	}
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
+	select {
+	case h.signupSlots <- struct{}{}:
+		defer func() { <-h.signupSlots }()
+	case <-timer.C:
+		w.Header().Set("Retry-After", "5")
+		writeError(w, r, http.StatusServiceUnavailable, "signup_timeout", "Registration timed out.")
+		return
+	case <-r.Context().Done():
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	// A key can be revoked or rotated while its request is queued.
+	fresh, err := h.clients.GetClientByAPIKey(ctx, r.Header.Get("X-API-Key"))
+	if err != nil || fresh == nil || fresh.ID != client.ID {
+		writeError(w, r, http.StatusServiceUnavailable, "signup_unavailable", "Could not confirm signup.")
+		return
+	}
+	client = fresh
 	resp, refreshToken, err := h.authSvc.Signup(ctx, client, req, clientIP(r), r.UserAgent(), h.cfg.BcryptCost, h.cfg.AccessTTL, h.cfg.RefreshTTL)
 	if err != nil {
 		switch err {
+		case application.ErrSignupUnavailable:
+			writeError(w, r, http.StatusServiceUnavailable, "signup_unavailable", "Could not confirm signup.")
 		case domain.ErrDuplicateEmail:
 			writeError(w, r, http.StatusConflict, "duplicate_email", err.Error())
 		case domain.ErrRateLimit:

@@ -48,6 +48,22 @@ func TestAuthServiceIPRateLimits(t *testing.T) {
 	}
 }
 
+func TestSignupEventScopedToClient(t *testing.T) {
+	rl := &denyingRateLimiter{}
+	svc := NewAuthService(nil, nil, nil, nil, rl)
+	svc.SetIPRateLimits(1200, 0)
+	svc.SignupLimitClientSlug = "event"
+	for _, tc := range []struct {
+		slug, key string
+		limit     int64
+	}{{"event", "rate:signup:client:one:203.0.113.10", 1200}, {"other", "rate:signup:203.0.113.10", DefaultSignupRateLimitPerIP}} {
+		_, _, err := svc.Signup(t.Context(), &domain.Client{ID: "one", Slug: tc.slug}, SignupRequest{Email: "ada@example.com", Password: "Correct-Horse-42!"}, "203.0.113.10", "ua", 10, time.Minute, time.Hour)
+		if err != domain.ErrRateLimit || rl.limit != tc.limit || rl.key != tc.key {
+			t.Fatalf("unexpected quota for %s: %s %d %v", tc.slug, rl.key, rl.limit, err)
+		}
+	}
+}
+
 type denyingRateLimiter struct {
 	key   string
 	limit int64
