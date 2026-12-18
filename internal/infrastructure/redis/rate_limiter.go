@@ -36,16 +36,19 @@ func (rl *RateLimiter) Allow(ctx context.Context, key string, limit int64, windo
 		return false, 0, fmt.Errorf("rate limiter unavailable: redis not configured")
 	}
 
-	count, err := rl.rdb.Incr(ctx, key)
+	// Keep the fixed window even when the first request disconnects; repair counters missing a TTL.
+	const increment = `
+ local count = redis.call('INCR', KEYS[1])
+ if redis.call('PTTL', KEYS[1]) == -1 then
+   redis.call('PEXPIRE', KEYS[1], ARGV[1])
+ end
+ return count`
+	count, err := rl.rdb.client.Eval(ctx, increment, []string{rl.rdb.key(key)}, window.Milliseconds()).Int64()
 	if err != nil {
 		if failOpen() {
 			return true, limit, fmt.Errorf("rate limit incr (fail-open): %w", err)
 		}
 		return false, 0, fmt.Errorf("rate limit incr: %w", err)
-	}
-
-	if count == 1 {
-		_ = rl.rdb.Expire(ctx, key, window)
 	}
 
 	remaining := limit - count

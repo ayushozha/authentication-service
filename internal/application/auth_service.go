@@ -32,6 +32,7 @@ const (
 
 type AuthService struct {
 	SignupLimitClientSlug string
+	LoginLimitClientSlug  string
 	users                 UserRepository
 	sessions              SessionRepository
 	cache                 CacheClient
@@ -415,6 +416,17 @@ func loginRiskFromAssessment(assessment domain.RiskAssessment) LoginRisk {
 	return risk
 }
 
+func ipQuota(op, ip, slug string, client *domain.Client, configured, def int64) (string, int64) {
+	prefix := "rate:" + op + ":"
+	if slug == "" {
+		return prefix + ip, configured
+	}
+	if client.Slug == slug {
+		return prefix + "client:" + client.ID + ":" + ip, configured
+	}
+	return prefix + ip, def
+}
+
 func (s *AuthService) Signup(ctx context.Context, client *domain.Client, req SignupRequest, ip, ua string, bcryptCost int, accessTTL, refreshTTL time.Duration) (*AuthResponse, string, error) {
 	if strings.TrimSpace(req.Email) == "" {
 		return nil, "", fmt.Errorf("email is required")
@@ -443,14 +455,7 @@ func (s *AuthService) Signup(ctx context.Context, client *domain.Client, req Sig
 		return nil, "", fmt.Errorf("%s", msg)
 	}
 
-	key, limit := "rate:signup:"+ip, s.signupLimitIP
-	if s.SignupLimitClientSlug != "" {
-		if client.Slug == s.SignupLimitClientSlug {
-			key = "rate:signup:client:" + client.ID + ":" + ip
-		} else {
-			limit = DefaultSignupRateLimitPerIP
-		}
-	}
+	key, limit := ipQuota("signup", ip, s.SignupLimitClientSlug, client, s.signupLimitIP, DefaultSignupRateLimitPerIP)
 	if allowed, _, _ := s.rl.Allow(ctx, key, limit, 1*time.Hour); !allowed {
 		return nil, "", domain.ErrRateLimit
 	}
@@ -527,11 +532,18 @@ func (s *AuthService) Login(ctx context.Context, client *domain.Client, req Logi
 		return nil, "", domain.ErrAccountLocked
 	}
 
-	if allowed, _, _ := s.rl.Allow(ctx, "rate:login:"+ip, s.loginLimitIP, 15*time.Minute); !allowed {
+	key, limit := ipQuota("login", ip, s.LoginLimitClientSlug, client, s.loginLimitIP, DefaultLoginRateLimitPerIP)
+	if allowed, _, _ := s.rl.Allow(ctx, key, limit, 15*time.Minute); !allowed {
 		return nil, "", domain.ErrRateLimit
 	}
 	if emailErr != nil {
 		return nil, "", emailErr
+	}
+	if s.LoginLimitClientSlug != "" && client.Slug == s.LoginLimitClientSlug && limit > DefaultLoginRateLimitPerIP {
+		accountKey := fmt.Sprintf("rate:login:account:%s:%x", client.ID, sha256.Sum256([]byte(emailKey)))
+		if allowed, _, err := s.rl.Allow(ctx, accountKey, DefaultLoginRateLimitPerIP, 15*time.Minute); err != nil || !allowed {
+			return nil, "", domain.ErrRateLimit
+		}
 	}
 	if err := verifyBotToken(ctx, botProtection.LoginRequired, req.CaptchaToken, ip); err != nil {
 		s.audit.Log(ctx, client.ID, nil, "login_blocked", ip, ua, map[string]interface{}{"reason": "bot_verification", "email": emailKey})

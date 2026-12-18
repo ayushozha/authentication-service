@@ -170,6 +170,7 @@ go run ./cmd/server
 | `CAPTCHA_LOGIN_REQUIRED` | `false` | No | Require `captcha_token` on password login |
 | `SIGNUP_RATE_LIMIT_PER_IP` | `5` | No | Signups allowed per client IP per hour; raise for events behind one shared NAT. Invalid or non-positive values fall back to the default |
 | `SIGNUP_RATE_LIMIT_CLIENT_SLUG` | -- | No | When unset, all clients share `SIGNUP_RATE_LIMIT_PER_IP` per IP. Set an exact client slug to give that client its own configured limit. All other clients then share the default of 5 signups per IP per hour. |
+| `LOGIN_RATE_LIMIT_CLIENT_SLUG` | -- | No | Set an exact client slug to isolate its login quota. Higher scoped quotas still allow only 10 attempts per account every 15 minutes. Other clients retain the shared default of 10 attempts per IP every 15 minutes. Unset keeps the configured global quota. |
 | `LOGIN_RATE_LIMIT_PER_IP` | `10` | No | Password logins allowed per client IP per 15 minutes. Invalid or non-positive values fall back to the default |
 | `RISK_PROVIDER_URL` | -- | No | Optional HTTP risk-signal provider called during login and protected actions |
 | `RISK_PROVIDER_API_KEY` | -- | No | Bearer token sent to the risk provider |

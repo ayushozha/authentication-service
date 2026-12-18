@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,47 @@ func TestSignupEventScopedToClient(t *testing.T) {
 		if err != domain.ErrRateLimit || rl.limit != tc.limit || rl.key != tc.key {
 			t.Fatalf("unexpected quota for %s: %s %d %v", tc.slug, rl.key, rl.limit, err)
 		}
+	}
+}
+
+func TestLoginEventScopedToClient(t *testing.T) {
+	rl := &denyingRateLimiter{}
+	svc := NewAuthService(nil, nil, nil, nil, rl)
+	svc.SetIPRateLimits(0, 2000)
+	svc.LoginLimitClientSlug = "event"
+	for _, tc := range []struct {
+		slug, key string
+		limit     int64
+	}{{"event", "rate:login:client:one:203.0.113.10", 2000}, {"other", "rate:login:203.0.113.10", DefaultLoginRateLimitPerIP}} {
+		_, _, err := svc.Login(t.Context(), &domain.Client{ID: "one", Slug: tc.slug}, LoginRequest{Email: "ada@example.com", Password: "x"}, "203.0.113.10", "ua", time.Minute, time.Hour)
+		if err != domain.ErrRateLimit || rl.limit != tc.limit || rl.key != tc.key {
+			t.Fatalf("unexpected quota for %s: %s %d %v", tc.slug, rl.key, rl.limit, err)
+		}
+	}
+}
+
+type eventLimiter struct {
+	denyingRateLimiter
+	calls int
+}
+
+func (r *eventLimiter) Allow(ctx context.Context, key string, limit int64, window time.Duration) (bool, int64, error) {
+	r.calls++
+	r.key, r.limit = key, limit
+	return r.calls%2 == 1, 0, nil
+}
+func TestEventLoginAccountLimit(t *testing.T) {
+	rl := &eventLimiter{}
+	svc := NewAuthService(nil, nil, nil, nil, rl)
+	svc.SetIPRateLimits(0, 2000)
+	svc.LoginLimitClientSlug = "event"
+	var first string
+	for _, email := range []string{"Ada@example.org", "ada@example.org"} {
+		_, _, err := svc.Login(t.Context(), &domain.Client{ID: "one", Slug: "event"}, LoginRequest{Email: email}, "203.0.113.10", "ua", time.Minute, time.Hour)
+		if err != domain.ErrRateLimit || rl.limit != DefaultLoginRateLimitPerIP || !strings.HasPrefix(rl.key, "rate:login:account:one:") || strings.Contains(rl.key, "@") || first != "" && first != rl.key {
+			t.Fatal("expected a shared normalized account quota")
+		}
+		first = rl.key
 	}
 }
 

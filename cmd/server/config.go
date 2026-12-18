@@ -111,6 +111,7 @@ type Config struct {
 	RiskProviderTimeout time.Duration
 
 	SignupLimitClientSlug string
+	LoginLimitClientSlug  string
 	SignupRateLimitPerIP  int64
 	LoginRateLimitPerIP   int64
 }
@@ -275,6 +276,7 @@ func loadConfig() Config {
 		RiskProviderAPIKey:  envStr("RISK_PROVIDER_API_KEY", ""),
 		RiskProviderTimeout: riskProviderTimeout,
 
+		LoginLimitClientSlug:  strings.TrimSpace(os.Getenv("LOGIN_RATE_LIMIT_CLIENT_SLUG")),
 		SignupLimitClientSlug: strings.TrimSpace(os.Getenv("SIGNUP_RATE_LIMIT_CLIENT_SLUG")),
 		SignupRateLimitPerIP:  envPositiveInt("SIGNUP_RATE_LIMIT_PER_IP", application.DefaultSignupRateLimitPerIP),
 		LoginRateLimitPerIP:   envPositiveInt("LOGIN_RATE_LIMIT_PER_IP", application.DefaultLoginRateLimitPerIP),
